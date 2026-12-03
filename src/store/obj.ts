@@ -29,6 +29,7 @@ const initialObjStore = {
   readme: "",
   header: "",
   provider: "",
+  hasThumbnails: false,
   direct_upload_tools: <string[] | undefined>undefined,
   state: State.Initial,
   err: "",
@@ -63,6 +64,9 @@ export const ObjStore = {
   },
   setProvider: (provider: string) => {
     setObjStore("provider", provider)
+  },
+  setHasThumbnails: (hasThumbnails: boolean) => {
+    setObjStore("hasThumbnails", hasThumbnails)
   },
   setObjs: setObjs,
   setTotal: (total: number) => {

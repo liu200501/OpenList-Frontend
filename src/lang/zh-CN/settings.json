@@ -45,6 +45,8 @@
   "ignore_system_files-tips": "如启用，上传过程中将忽略常见系统文件（.DS_Store 、desktop.ini 、Thumbs.db 以及以 ._ 开头的文件）",
   "image_preload_count": "图片预加载数量",
   "image_preload_count-tips": "当前图片前后各预加载的图片数量（默认：10，缓存会自动保留一批以便来回翻页）",
+  "archive_image_preload_count": "压缩包图片预加载数量",
+  "archive_image_preload_count-tips": "浏览压缩包内图片时前后各预加载的图片数量（默认：5，相邻图片会在空闲时分批预热）",
   "image_types": "图片类型",
   "index_progress": "索引进度",
   "index_watch_enable": "启用目录变更索引监听",

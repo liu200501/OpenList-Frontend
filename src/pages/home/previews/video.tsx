@@ -977,23 +977,40 @@ const Preview = () => {
       ? fetchDanmaku(proxyLink(danmu, true))
       : Promise.resolve([])
 
-    // 【转码接入】播放前先问后端是否需要转码（带上齿轮开关的默认状态）。
-    // 后端按转码范围/阈值判断，并把 DTS/AC3 等浏览器不支持的音轨重编码为 AAC；
-    // 需要转码时返回 master_url 走 hls.js；探测失败一律静默降级直链，不阻断播放。
-    const initialTranscode = await fetchTranscodePlay(
-      videoTranscodeOn,
-      audioTranscodeOn,
-    )
-    if (initialTranscode) {
-      transcodeTracks = initialTranscode
-      option.url = initialTranscode.master_url!
-      option.type = "m3u8"
-    }
-    // 等待转码响应期间用户可能已经离开页面：onCleanup 早已执行，
-    // 此时再创建实例就没有人会销毁它，必须放弃初始化。
+    // 【转码接入·异步化】先用原始 URL 立刻创建播放器起播，不等后端探测。
+    // 探测结果回来后若确实需要转码，再用 switchUrl 切到 master_url 并保留进度。
+    // 这样 crypt 等代理链路的视频无需为每次打开都等待 /fs/transcode/play 的往返。
+    // 等待期间用户可能离开页面：onCleanup 已执行时放弃初始化与后续切换。
     if (disposed) return
 
     player = new Artplayer(option)
+
+    // 后台探测是否需要转码：需要则切到 master_url（保留当前进度）。
+    // 探测失败静默降级，不影响已经起播的原始流。
+    ;(async () => {
+      try {
+        const initialTranscode = await fetchTranscodePlay(
+          videoTranscodeOn,
+          audioTranscodeOn,
+        )
+        if (disposed || !player || !initialTranscode?.master_url) return
+        transcodeTracks = initialTranscode
+        transcodeMenusApplied = false
+        const resumeAt = player.currentTime
+        await player.switchUrl(initialTranscode.master_url)
+        player.once("ready", () => {
+          applyTranscodeTrackMenus()
+          if (resumeAt > 0) {
+            try {
+              player.currentTime = resumeAt
+            } catch (_) {}
+          }
+        })
+      } catch (err) {
+        console.warn("[transcode] 初始探测/切换失败，保持直链播放", err)
+      }
+    })()
+
     // 暴露给自定义内容脚本（Ctrl + 滚轮调节音量等）使用
     ;(window as any).art = player
     floatingPlayer = new FloatingPlayer(player, (enabled) => {

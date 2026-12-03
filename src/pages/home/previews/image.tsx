@@ -17,6 +17,7 @@ import {
   BsZoomOut,
 } from "solid-icons/bs"
 import { FaSolidAngleLeft, FaSolidAngleRight } from "solid-icons/fa"
+import { BsFullscreenExit } from "solid-icons/bs"
 import {
   TbArrowAutofitHeight,
   TbArrowAutofitWidth,
@@ -40,8 +41,9 @@ import {
 } from "~/components"
 import { useCDN, useRouter, useT, useLink } from "~/hooks"
 import { objStore, ObjStore, getSettingNonNegativeInt } from "~/store"
-import { Obj, ObjType } from "~/types"
+import { Obj, ObjType, ArchiveObj } from "~/types"
 import { ext, formatDate, getFileSize, loadScriptIIFE } from "~/utils"
+import { runWhenIdle } from "~/utils/image_url_cache"
 
 const HEIF_EXTS = new Set(["heic", "heif", "avif", "vvc", "avc"])
 const isHeif = (name: string) => HEIF_EXTS.has(ext(name).toLowerCase())
@@ -50,18 +52,29 @@ const ZOOM_MAX = 10
 const ZOOM_WHEEL_FACTOR = 1.08
 const ZOOM_BTN_STEP = 0.25
 const DEFAULT_PRELOAD_COUNT = 10
+const DEFAULT_ARCHIVE_PRELOAD_COUNT = 5
 const MAX_PRELOAD_COUNT = 200
+const IDLE_BATCH_SIZE = 2
 
 /** Number of images to preload on each side of the current one. */
-const getPreloadCount = () =>
+const getPreloadCount = (archiveScene = false) =>
   Math.min(
     MAX_PRELOAD_COUNT,
-    getSettingNonNegativeInt("image_preload_count", DEFAULT_PRELOAD_COUNT),
+    archiveScene
+      ? getSettingNonNegativeInt(
+          "archive_image_preload_count",
+          DEFAULT_ARCHIVE_PRELOAD_COUNT,
+        )
+      : getSettingNonNegativeInt("image_preload_count", DEFAULT_PRELOAD_COUNT),
   )
 
 interface PreviewProps {
   images?: Obj[]
   navigate?: (name: string) => void
+  /** Visual fullscreen (fixed / 100vw / 100vh) without requiring a user gesture. */
+  fullView?: boolean
+  /** Called for Escape / the dedicated exit button when used as an auto viewer. */
+  onExit?: () => void
 }
 
 // ── HEIF decoder ────────────────────────────────────────────────────
@@ -176,57 +189,142 @@ const Preview = (props: PreviewProps) => {
 
   let images =
     props.images ||
-    objStore.objs.filter((o) => o.type === ObjType.IMAGE || isHeif(o.name))
+    objStore.objs.filter(
+      (o) => !o.is_dir && (o.type === ObjType.IMAGE || isHeif(o.name)),
+    )
   if (images.length === 0) images = [objStore.obj]
 
   const curIdx = () => images.findIndex((f) => f.name === objStore.obj.name)
+  const isArchiveScene = () => !!(objStore.obj as ArchiveObj).archive
+  const [firstImageLoaded, setFirstImageLoaded] = createSignal(false)
 
   // ── 预加载：把前后若干张图缓存到浏览器，并按 url 复用已缓存的 Image ──
   // 缓存上限按预加载窗口的倍数保留，来回翻页时不必重新下载。
   const PRELOAD_CACHE_FACTOR = 4
   const preloadCache = new Map<string, HTMLImageElement>()
-  const preloadAround = () => {
-    const i = curIdx()
-    if (i < 0) return
-    const preloadCount = getPreloadCount()
-    const needed = new Set<string>()
+  // 尚未开始执行的 idle 预热任务（记录目标图），切图时按新窗口清理。
+  const pendingPreloads = new Set<{
+    target: string
+    cancel: () => void
+    start: () => void
+  }>()
 
-    const offsets = []
-    for (let k = 1; k <= preloadCount; k++) {
-      offsets.push(k, -k) // 后 k 张、前 k 张
+  const warm = (url: string, needed: Set<string>) => {
+    needed.add(url)
+    if (!preloadCache.has(url)) {
+      const img = new Image()
+      img.src = url
+      preloadCache.set(url, img)
     }
+  }
 
-    for (const offset of offsets) {
-      const idx = (i + offset + images.length) % images.length
-      const obj = images[idx]
-      if (!obj) continue
-      if (isHeif(obj.name)) continue
-      if (!isHeif(obj.name) && obj.type !== ObjType.IMAGE) continue
-
-      const url = rawLink(obj)
-      needed.add(url)
-      if (!preloadCache.has(url)) {
-        const img = new Image()
-        img.src = url
-        preloadCache.set(url, img)
-      }
-    }
-
+  const trimCache = (needed: Set<string>, preloadCount: number) => {
     // 只在缓存明显超过窗口时才淘汰最旧的条目：
     // 保留一定余量，来回翻页可以直接命中，也不会无限增长。
     const maxCache = Math.max(
       preloadCount * 2 + 1,
       preloadCount * PRELOAD_CACHE_FACTOR,
     )
-    if (preloadCache.size > maxCache) {
-      const stale = Array.from(preloadCache.keys()).filter(
-        (url) => !needed.has(url),
-      )
-      const toRemove = preloadCache.size - maxCache
-      for (let i = 0; i < toRemove && i < stale.length; i++) {
-        preloadCache.delete(stale[i])
+    if (preloadCache.size <= maxCache) return
+    const stale = Array.from(preloadCache.keys()).filter(
+      (url) => !needed.has(url),
+    )
+    const toRemove = preloadCache.size - maxCache
+    for (let j = 0; j < toRemove && j < stale.length; j++) {
+      preloadCache.delete(stale[j])
+    }
+  }
+
+  const cancelPendingPreloads = (preloadCount: number) => {
+    const i = curIdx()
+    const inWindow = new Set<string>()
+    for (let k = 1; k <= preloadCount; k++) {
+      for (const offset of [k, -k]) {
+        const idx = (i + offset + images.length) % images.length
+        const obj = images[idx]
+        if (obj) inWindow.add(rawLink(obj))
       }
     }
+    for (const task of pendingPreloads) {
+      if (inWindow.has(task.target)) continue
+      task.cancel()
+      pendingPreloads.delete(task)
+    }
+  }
+
+  const preloadAround = () => {
+    const i = curIdx()
+    if (i < 0) return
+    const archive = isArchiveScene()
+    const preloadCount = getPreloadCount(archive)
+    const needed = new Set<string>([objStore.raw_url])
+    cancelPendingPreloads(preloadCount)
+
+    // 包内预览：首图没加载完之前不启动其它预热，避免和首图抢带宽。
+    if (archive && !firstImageLoaded()) return
+
+    // 普通文件夹场景保持原有行为：同步预热全部（数量仍为 10）。
+    if (!archive) {
+      for (let k = 1; k <= preloadCount; k++) {
+        for (const offset of [k, -k]) {
+          const idx = (i + offset + images.length) % images.length
+          const obj = images[idx]
+          if (!obj || isHeif(obj.name)) continue
+          warm(rawLink(obj), needed)
+        }
+      }
+      trimCache(needed, preloadCount)
+      return
+    }
+
+    // archive 场景：±1 同步立即预热，保证下一张 / 上一张可用。
+    for (const offset of [1, -1].filter((o) => Math.abs(o) <= preloadCount)) {
+      const idx = (i + offset + images.length) % images.length
+      const obj = images[idx]
+      if (!obj || isHeif(obj.name)) continue
+      warm(rawLink(obj), needed)
+    }
+
+    // ±2..preloadCount 分组放到空闲时预热，每批最多 2 张。
+    const idleOffsets: number[] = []
+    for (let k = 2; k <= preloadCount; k++) {
+      idleOffsets.push(k, -k)
+    }
+    for (let b = 0; b < idleOffsets.length; b += IDLE_BATCH_SIZE) {
+      const batch = idleOffsets.slice(b, b + IDLE_BATCH_SIZE)
+      const pending = batch
+        .map((offset) => {
+          const idx = (i + offset + images.length) % images.length
+          const obj = images[idx]
+          if (!obj || isHeif(obj.name)) return null
+          const url = rawLink(obj)
+          return { target: url, start: () => warm(url, needed) }
+        })
+        .filter((item): item is { target: string; start: () => void } => !!item)
+      if (pending.length === 0) continue
+
+      // 已存在相同目标的 idle 任务直接复用，不重复排队。
+      const fresh = pending.filter(
+        (item) =>
+          !Array.from(pendingPreloads).some((t) => t.target === item.target),
+      )
+      if (fresh.length === 0) continue
+
+      let cancel: (() => void) | undefined
+      const task = {
+        target: fresh[0].target,
+        cancel: () => cancel?.(),
+        start: () => {
+          pendingPreloads.delete(task)
+          for (const item of fresh) item.start()
+          trimCache(needed, preloadCount)
+        },
+      }
+      pendingPreloads.add(task)
+      cancel = runWhenIdle(task.start)
+    }
+
+    trimCache(needed, preloadCount)
   }
 
   // ── ★ 切图时重置视图状态（保持"进入新图 = 初始视图"）──
@@ -356,13 +454,27 @@ const Preview = (props: PreviewProps) => {
   const onImgLoad = (e: Event) => {
     const img = e.target as HTMLImageElement
     setImgSize({ w: img.naturalWidth, h: img.naturalHeight })
+    if (!firstImageLoaded()) {
+      setFirstImageLoaded(true)
+      // 首图可用后再排入远端（±2..N）的空闲预热。
+      preloadAround()
+    }
   }
   const onHeifLoad = (w: number, h: number) => {
     setImgSize({ w, h })
+    if (!firstImageLoaded()) {
+      setFirstImageLoaded(true)
+      preloadAround()
+    }
   }
 
   // ── keyboard ──
   const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && props.fullView && props.onExit) {
+      e.preventDefault()
+      props.onExit()
+      return
+    }
     switch (e.key) {
       case "ArrowLeft":
         return prev()
@@ -438,7 +550,24 @@ const Preview = (props: PreviewProps) => {
         "-webkit-user-select": "none",
       }}
     >
-      <BoxWithFullScreen w="$full" h="70vh">
+      <BoxWithFullScreen
+        w="$full"
+        h="70vh"
+        isFullView={props.fullView}
+        extraButtons={
+          props.fullView && props.onExit ? (
+            <Tooltip label="Exit viewer">
+              <IconButton
+                aria-label="Exit viewer"
+                icon={<BsFullscreenExit />}
+                variant="ghost"
+                size="sm"
+                onClick={props.onExit}
+              />
+            </Tooltip>
+          ) : undefined
+        }
+      >
         <VStack w="$full" h="$full">
           {/* ── Toolbar ── */}
           <Flex
@@ -666,5 +795,7 @@ const Preview = (props: PreviewProps) => {
     </div>
   )
 }
+
+export { Preview }
 
 export default Preview

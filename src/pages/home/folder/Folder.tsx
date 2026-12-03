@@ -2,6 +2,7 @@ import {
   lazy,
   createEffect,
   createMemo,
+  createSignal,
   onCleanup,
   Switch,
   Match,
@@ -11,8 +12,8 @@ import { layout, setLayout } from "~/store"
 import { ContextMenu } from "./context-menu"
 import { Pager } from "./Pager"
 import { useLink, useT } from "~/hooks"
-import { objStore, local } from "~/store"
-import { ObjType } from "~/types"
+import { objStore, ObjStore, State, local } from "~/store"
+import { Obj, ObjType } from "~/types"
 import { bus } from "~/utils"
 import lightGallery from "lightgallery"
 import lgThumbnail from "lightgallery/plugins/thumbnail"
@@ -23,6 +24,9 @@ import lgFullscreen from "lightgallery/plugins/fullscreen"
 import "lightgallery/css/lightgallery-bundle.css"
 import { LightGallery } from "lightgallery/lightgallery"
 import { Search } from "./Search"
+import { Preview } from "../previews/image"
+import { getPlatform } from "~/utils/compatibility"
+import { ext } from "~/utils"
 
 const ListLayout = lazy(() => import("./List"))
 const GridLayout = lazy(() => import("./Grid"))
@@ -30,38 +34,74 @@ const ImageLayout = lazy(() => import("./Images"))
 
 // 视频扩展名列表，可根据需要增删
 const VIDEO_EXTS = ["mp4", "mkv", "avi", "mov", "flv", "ts", "webm", "m4v"]
+const HEIF_EXTS = new Set(["heic", "heif", "avif", "vvc", "avc"])
 
 const isVideo = (name: string) => {
-  const ext = name.split(".").pop()?.toLowerCase() || ""
-  return VIDEO_EXTS.includes(ext)
+  const extension = name.split(".").pop()?.toLowerCase() || ""
+  return VIDEO_EXTS.includes(extension)
+}
+
+const isImageObj = (obj: { name: string; type: ObjType }) =>
+  obj.type === ObjType.IMAGE || HEIF_EXTS.has(ext(obj.name).toLowerCase())
+
+// 记录已自动进入过查看器的文件夹，用户退出后不重复拉回。
+const autoViewerSeen: Record<string, boolean> = {}
+
+/** Windows / Android: folders containing only images open the fullscreen image viewer directly. */
+const canAutoViewer = () => {
+  const platform = getPlatform()
+  return platform === "Windows" || platform === "Android"
 }
 
 const Folder = () => {
   const { rawLink } = useLink()
   const images = createMemo(() =>
-    objStore.objs.filter((obj) => obj.type === ObjType.IMAGE),
+    objStore.objs.filter((obj) => !obj.is_dir && isImageObj(obj)),
   )
+  const [autoViewer, setAutoViewer] = createSignal(false)
+  let autoViewerConsumed = false
 
-  // 只有当前文件夹"只包含视频"时，才自动切换到网格视图
+  const autoViewerKey = () => `${location.pathname}|${location.search}`
+
+  // objs/provider/hasThumbnails 变化时决定是否自动切网格；
+  // 不满足条件时不做任何事，layout() 会自动回退到用户默认布局。
   createEffect(
     on(
-      () => objStore.objs,
-      (objs) => {
+      [
+        () => objStore.objs,
+        () => objStore.provider,
+        () => objStore.hasThumbnails,
+      ],
+      ([objs]) => {
         if (objs.length === 0) return
+        const allVideos = objs.every((obj) => !obj.is_dir && isVideo(obj.name))
+        const cryptWithThumbnails =
+          objStore.provider === "Crypt" && objStore.hasThumbnails
 
-        // 判断是否全是视频（排除文件夹）
-        const allVideos = objs.every(
-          (obj) => !obj.is_dir && isVideo(obj.name),
-        )
-
-        if (allVideos && layout() !== "grid") {
-          // setLayout 会按当前 pathname 记录布局，
-          // 只影响这个文件夹，不改变其他目录的默认布局
+        if ((allVideos || cryptWithThumbnails) && layout() !== "grid") {
+          // setLayout 会按当前 pathname 记录布局，只影响这个文件夹。
           setLayout("grid")
         }
-        // 不满足条件时不做任何事，layout() 会自动回退到用户默认布局
       },
     ),
+  )
+
+  // 平台符合 + 文件夹里只有图片（无子目录、无其它文件）时，
+  // 首次渲染直接挂载全屏图像查看器：只改 store，不跳路由、不 loading。
+  createEffect(
+    on([() => objStore.objs, () => objStore.state], ([objs]) => {
+      if (!canAutoViewer() || autoViewerConsumed) return
+      if (autoViewerSeen[autoViewerKey()]) return
+      if (objs.length === 0 || objStore.state !== State.Folder) return
+      if (!objs.every((o) => !o.is_dir && isImageObj(o))) return
+
+      autoViewerConsumed = true
+      autoViewerSeen[autoViewerKey()] = true
+      const first = objs[0]
+      ObjStore.setObj(first)
+      ObjStore.setRawUrl(rawLink(first))
+      setAutoViewer(true)
+    }),
   )
 
   let dynamicGallery: LightGallery | undefined
@@ -101,6 +141,16 @@ const Folder = () => {
   return (
     <>
       <Switch>
+        <Match when={autoViewer()}>
+          <Preview
+            images={images() as Obj[]}
+            fullView
+            onExit={() => {
+              setAutoViewer(false)
+              autoViewerConsumed = true
+            }}
+          />
+        </Match>
         <Match when={layout() === "list"}>
           <ListLayout />
         </Match>

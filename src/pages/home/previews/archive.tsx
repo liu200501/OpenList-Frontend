@@ -67,6 +67,7 @@ import { getIconByObj } from "~/utils/icon"
 import createMutex from "~/utils/mutex"
 import { Item, Menu, useContextMenu } from "solid-contextmenu"
 import { ImageUrlCache, runWhenIdle } from "~/utils/image_url_cache"
+import { getPlatform } from "~/utils/compatibility"
 import { TbCopy, TbLink } from "solid-icons/tb"
 import { AiOutlineCloudDownload } from "solid-icons/ai"
 import { Operations } from "~/pages/home/toolbar/operations"
@@ -742,10 +743,14 @@ const Preview = () => {
   // 不跳路由、不显示 loading，直接在当前预览组件里切换，做到"无缝进去"。
   // 只自动打开一次：用户从图片点面包屑回到列表后不再被强行拉回图片。
   let hasAutoOpened = false
+  const [autoFullView, setAutoFullView] = createSignal(false)
   createEffect(() => {
     if (requiringPassword() || error() !== "") return
     if (hasAutoOpened || selectedFile() || !onlyImages()) return
+    // Android：纯图片压缩包进入即全屏查看；其它平台保持原有列表行为。
+    if (getPlatform() !== "Android") return
     hasAutoOpened = true
+    setAutoFullView(true)
     changeFile(files()[0].name)
   })
 
@@ -802,42 +807,53 @@ const Preview = () => {
   }
 
   return (
-    <VStack spacing="$2" w="$full">
-      <Breadcrumb pl="$2" pr="$2" w="$full">
-        <BreadcrumbItem>
-          <BreadcrumbLink
-            currentPage={innerPaths().length === 0 && !selectedFile()}
-            on:click={() => {
-              setInnerPaths([])
-              changeFile("")
-            }}
-          >
-            .
-          </BreadcrumbLink>
-        </BreadcrumbItem>
-        <For each={innerPaths()}>
-          {(name, i) => (
+    <VStack
+      spacing="$2"
+      w="$full"
+      h={autoFullView() && selectedFile() ? "100vh" : undefined}
+      overflow={autoFullView() && selectedFile() ? "hidden" : undefined}
+    >
+      <Show when={!autoFullView()}>
+        <Breadcrumb pl="$2" pr="$2" w="$full">
+          <BreadcrumbItem>
+            <BreadcrumbLink
+              currentPage={innerPaths().length === 0 && !selectedFile()}
+              on:click={() => {
+                setInnerPaths([])
+                changeFile("")
+              }}
+            >
+              .
+            </BreadcrumbLink>
+          </BreadcrumbItem>
+          <For each={innerPaths()}>
+            {(name, i) => (
+              <BreadcrumbItem>
+                <BreadcrumbSeparator />
+                <BreadcrumbLink
+                  currentPage={
+                    innerPaths().length === i() + 1 && !selectedFile()
+                  }
+                  on:click={() => {
+                    setInnerPaths(innerPaths().slice(0, i() + 1))
+                    changeFile("")
+                  }}
+                >
+                  {name}
+                </BreadcrumbLink>
+              </BreadcrumbItem>
+            )}
+          </For>
+          <Show when={selectedFile()}>
             <BreadcrumbItem>
               <BreadcrumbSeparator />
-              <BreadcrumbLink
-                currentPage={innerPaths().length === i() + 1 && !selectedFile()}
-                on:click={() => {
-                  setInnerPaths(innerPaths().slice(0, i() + 1))
-                  changeFile("")
-                }}
-              >
-                {name}
+              <BreadcrumbLink currentPage={true}>
+                {selectedFile()}
               </BreadcrumbLink>
             </BreadcrumbItem>
-          )}
-        </For>
-        <Show when={selectedFile()}>
-          <BreadcrumbItem>
-            <BreadcrumbSeparator />
-            <BreadcrumbLink currentPage={true}>{selectedFile()}</BreadcrumbLink>
-          </BreadcrumbItem>
-        </Show>
-      </Breadcrumb>
+          </Show>
+        </Breadcrumb>
+      </Show>
 
       <Switch>
         <Match when={error() !== ""}>
@@ -937,7 +953,16 @@ const Preview = () => {
               </VStack>
             }
           >
-            <VStack w="$full" spacing="$2" alignItems="center">
+            <VStack
+              w="$full"
+              spacing="$2"
+              alignItems="center"
+              h={
+                autoFullView() && currentPreview()?.key === "image"
+                  ? "100vh"
+                  : undefined
+              }
+            >
               <Show when={currentPreview()}>
                 <div
                   ref={(el) => (previewRef = el)}
@@ -949,7 +974,15 @@ const Preview = () => {
                           passive: false,
                         }
                   }
-                  style={{ width: "100%", overflow: "hidden" }}
+                  style={{
+                    width: "100%",
+                    overflow: "hidden",
+                    flex: "1",
+                    height:
+                      autoFullView() && currentPreview()?.key === "image"
+                        ? "100vh"
+                        : undefined,
+                  }}
                 >
                   <div
                     style={{
@@ -967,9 +1000,15 @@ const Preview = () => {
                         currentPreview()?.component as Component<{
                           images?: Obj[]
                           navigate?: (name: string) => void
+                          fullView?: boolean
+                          onExit?: () => void
                         }>
                       }
                       images={files().filter((f) => f.type === ObjType.IMAGE)}
+                      fullView={
+                        autoFullView() && currentPreview()?.key === "image"
+                      }
+                      onExit={() => setAutoFullView(false)}
                       navigate={(name: string) => {
                         changeFile(name)
                       }}
@@ -977,19 +1016,21 @@ const Preview = () => {
                   </div>
                 </div>
               </Show>
-              <HStack w="$full" justifyContent="center" spacing="$2" p="$2">
-                <Show when={previews().length > 1}>
-                  <SelectWrapper
-                    value={currentPreview()?.key || ""}
-                    onChange={(value) => setSelectedPreviewKey(String(value))}
-                    options={previews().map((p) => ({
-                      value: p.key,
-                      label: p.name,
-                    }))}
-                  />
-                </Show>
-                <OpenWith />
-              </HStack>
+              <Show when={!autoFullView() || currentPreview()?.key !== "image"}>
+                <HStack w="$full" justifyContent="center" spacing="$2" p="$2">
+                  <Show when={previews().length > 1}>
+                    <SelectWrapper
+                      value={currentPreview()?.key || ""}
+                      onChange={(value) => setSelectedPreviewKey(String(value))}
+                      options={previews().map((p) => ({
+                        value: p.key,
+                        label: p.name,
+                      }))}
+                    />
+                  </Show>
+                  <OpenWith />
+                </HStack>
+              </Show>
             </VStack>
           </Show>
         </Match>

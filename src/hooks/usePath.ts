@@ -182,6 +182,7 @@ export const usePath = () => {
         ObjStore.setWrite(data.write)
         ObjStore.setWriteContentBypass(data.write_content_bypass)
         ObjStore.setProvider(data.provider)
+        ObjStore.setHasThumbnails(data.has_thumbnails ?? false)
         ObjStore.setDirectUploadTools(data.direct_upload_tools)
         shouldKeepState() || ObjStore.setState(State.Folder)
       },

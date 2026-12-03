@@ -45,6 +45,8 @@
   "ignore_system_files-tips": "When enabled, ignores common system files during upload (.DS_Store, desktop.ini, Thumbs.db, and files starting with ._)",
   "image_preload_count": "Image preload count",
   "image_preload_count-tips": "Number of images to preload on each side of the currently viewed image (default: 10; a larger cache is kept for fast back-and-forth browsing)",
+  "archive_image_preload_count": "Archive image preload count",
+  "archive_image_preload_count-tips": "Number of images to preload on each side when browsing images inside an archive (default: 5; neighbours are warmed in batches during idle time)",
   "image_types": "Image types",
   "index_progress": "Index progress",
   "index_watch_enable": "Enable index watcher",

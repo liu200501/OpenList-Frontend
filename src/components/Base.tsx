@@ -82,9 +82,17 @@ export const Error = (props: {
 }
 
 export const BoxWithFullScreen = (
-  props: Parameters<typeof Box>[0] & { extraButtons?: JSXElement },
+  props: Parameters<typeof Box>[0] & {
+    extraButtons?: JSXElement
+    /** Controlled visual fullscreen state (fixed / 100vw / 100vh, no user gesture). */
+    isFullView?: boolean
+  },
 ) => {
-  const { isOpen: isFullView, onToggle } = createDisclosure()
+  const disclosure = createDisclosure()
+  const isFullView = () => props.isFullView ?? disclosure.isOpen()
+  const onToggle = () => {
+    if (props.isFullView === undefined) disclosure.onToggle()
+  }
   const [isFullScreen, setIsFullScreen] = createSignal(false)
   let containerRef: HTMLDivElement
   const t = useT()
@@ -133,7 +141,7 @@ export const BoxWithFullScreen = (
         zIndex="$docked"
       >
         {props.extraButtons}
-        <Show when={!isFullScreen()}>
+        <Show when={!isFullScreen() && props.isFullView === undefined}>
           {/* Full view toggle */}
           <Tooltip
             label={
