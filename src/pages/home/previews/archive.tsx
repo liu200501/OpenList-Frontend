@@ -941,15 +941,22 @@ const Preview = () => {
               <Show when={currentPreview()}>
                 <div
                   ref={(el) => (previewRef = el)}
-                  on:wheel={{
-                    handleEvent: handleWheel,
-                    passive: false,
-                  }}
+                  on:wheel={
+                    currentPreview()?.key === "image"
+                      ? undefined
+                      : {
+                          handleEvent: handleWheel,
+                          passive: false,
+                        }
+                  }
                   style={{ width: "100%", overflow: "hidden" }}
                 >
                   <div
                     style={{
-                      transform: `scale(${scale()})`,
+                      transform:
+                        currentPreview()?.key === "image"
+                          ? undefined
+                          : `scale(${scale()})`,
                       "transform-origin": "center center",
                       transition: "transform 0.1s",
                       width: "100%",

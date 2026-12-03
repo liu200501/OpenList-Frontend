@@ -167,7 +167,7 @@ const Preview = (props: PreviewProps) => {
   const [imgSize, setImgSize] = createSignal({ w: 0, h: 0 })
   const [isFullscreen, setIsFullscreen] = createSignal(false)
 
-  let containerRef!: HTMLDivElement
+  let rootRef!: HTMLDivElement
   let areaRef!: HTMLDivElement
   let dragOX = 0
   let dragOY = 0
@@ -299,13 +299,16 @@ const Preview = (props: PreviewProps) => {
     if (document.fullscreenElement) {
       document.exitFullscreen()
     } else {
-      containerRef?.requestFullscreen()
+      rootRef?.requestFullscreen()
     }
   }
 
   // ── wheel: switch file (Ctrl + wheel: zoom) ──
   const onWheel = (e: WheelEvent) => {
     e.preventDefault()
+    // 包内预览时，archive.tsx 外层也绑定了 wheel；这里阻断冒泡，
+    // 保证一次滚轮只翻一页/只缩放一层。文件夹 lightGallery 不经过这里。
+    e.stopPropagation()
 
     if (e.ctrlKey) {
       const rect = areaRef.getBoundingClientRect()
@@ -340,7 +343,11 @@ const Preview = (props: PreviewProps) => {
     setTy(startTy + (e.clientY - dragOY))
   }
   const onMouseUp = () => setDragging(false)
-  const onDblClick = () => toggleFullscreen()
+  const onDblClick = (e: MouseEvent) => {
+    // 阻止 Windows/Chromium 下双击图片产生蓝色选中高亮
+    e.preventDefault()
+    toggleFullscreen()
+  }
 
   // ── image load ──
   // ★ 注意：这里不再重置 scale/rotation/tx/ty，
@@ -421,9 +428,18 @@ const Preview = (props: PreviewProps) => {
 
   // ── render ──────────────────────────────────────────────────────
   return (
-    <div id="preview-root" style={{ width: "100%", height: "100%" }}>
+    <div
+      id="preview-root"
+      ref={rootRef}
+      style={{
+        width: "100%",
+        height: "100%",
+        "user-select": "none",
+        "-webkit-user-select": "none",
+      }}
+    >
       <BoxWithFullScreen w="$full" h="70vh">
-        <VStack ref={containerRef} w="$full" h="$full">
+        <VStack w="$full" h="$full">
           {/* ── Toolbar ── */}
           <Flex
             w="$full"
@@ -583,12 +599,18 @@ const Preview = (props: PreviewProps) => {
                 fallback={
                   <ImageWithError
                     src={objStore.raw_url}
+                    draggable={false}
                     fallback={<FullLoading />}
                     fallbackErr={
                       <Error msg={t("home.preview.failed_load_img")} />
                     }
                     onLoad={onImgLoad}
-                    style={imgStyle()}
+                    style={{
+                      ...imgStyle(),
+                      outline: "none",
+                      "user-select": "none",
+                      "-webkit-user-select": "none",
+                    }}
                   />
                 }
               >
@@ -596,7 +618,12 @@ const Preview = (props: PreviewProps) => {
                   <HeifView
                     src={objStore.raw_url}
                     onLoad={onHeifLoad}
-                    style={imgStyle()}
+                    style={{
+                      ...imgStyle(),
+                      outline: "none",
+                      "user-select": "none",
+                      "-webkit-user-select": "none",
+                    }}
                   />
                 </Match>
               </Switch>
