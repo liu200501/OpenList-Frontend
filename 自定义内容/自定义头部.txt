@@ -451,10 +451,6 @@
     .hope-center:has(> .hope-spinner):not(:has(img, video, canvas, iframe, audio, object, embed)) {
       display: none !important;
     }
-    #preview-root .hope-center,
-    #preview-root .hope-center:has(> .hope-spinner) {
-      display: revert !important;
-    }
 
     /* ============================================================
      *  Android 长按菜单
