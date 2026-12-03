@@ -108,15 +108,16 @@ export const BoxWithFullScreen = (
   return (
     <Box
       ref={containerRef!}
-      pos={isFullView() ? "fixed" : "relative"}
-      w={isFullView() ? "100vw" : props.w}
-      h={isFullView() ? "100vh" : props.h}
+      pos={isFullView() || isFullScreen() ? "fixed" : "relative"}
+      w={isFullView() || isFullScreen() ? "100vw" : props.w}
+      h={isFullView() || isFullScreen() ? "100vh" : props.h}
       top={0}
       left={0}
-      zIndex={isFullView() ? "$modal" : undefined}
+      zIndex={isFullView() || isFullScreen() ? "$modal" : undefined}
       transition="all 0.2s ease-in-out"
       css={{
-        backdropFilter: isFullView() ? "blur(5px)" : undefined,
+        backdropFilter:
+          isFullView() && !isFullScreen() ? "blur(5px)" : undefined,
       }}
     >
       {props.children}
