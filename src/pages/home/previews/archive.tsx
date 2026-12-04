@@ -672,14 +672,37 @@ const Preview = () => {
     return getPreviews({ ...file, provider: objStore.provider })
   })
 
+  // 关键：切图时 previews() 会返回全新的对象数组，若直接把它交给
+  // <Show>/<Dynamic>，children 会因「对象引用变化」被销毁重建——被 requestFullscreen
+  // 的节点随之消失，浏览器自动退出全屏（滚轮切图退出全屏的根因）。
+  // 这里按 key 复用同一个预览对象：只要预览类型没变（翻页时始终是 image），
+  // 返回的对象引用就保持稳定，<Dynamic> 不会重建 DOM，全屏节点得以保留。
+  const previewByKey = new Map<
+    string,
+    { key: string; name: string; component: Component<any> }
+  >()
+  let lastPreview:
+    { key: string; name: string; component: Component<any> } | undefined
   const currentPreview = createMemo(() => {
     const p = previews()
-    if (p.length === 0) return null
-    if (selectedPreviewKey()) {
-      const found = p.find((item) => item.key === selectedPreviewKey())
-      if (found) return found
+    let cur:
+      { key: string; name: string; component: Component<any> } | undefined
+    if (p.length > 0) {
+      if (selectedPreviewKey()) {
+        cur = p.find((item) => item.key === selectedPreviewKey())
+      }
+      cur = cur || p[0]
     }
-    return p[0]
+    if (!cur) return lastPreview
+    // 按 key 返回稳定引用：component 本身是模块级 lazy 组件，不会因翻页变化。
+    const cached = previewByKey.get(cur.key)
+    if (cached && cached.component === cur.component) {
+      lastPreview = cached
+      return cached
+    }
+    previewByKey.set(cur.key, cur)
+    lastPreview = cur
+    return cur
   })
 
   const originalObj: ArchiveObj = {
@@ -747,10 +770,10 @@ const Preview = () => {
   createEffect(() => {
     if (requiringPassword() || error() !== "") return
     if (hasAutoOpened || selectedFile() || !onlyImages()) return
-    // Android：纯图片压缩包进入即全屏查看；其它平台保持原有列表行为。
-    if (getPlatform() !== "Android") return
+    // 纯图片包：Windows / Android 进入后都直接打开第一张图（无加载动画）。
+    // Android 额外进入视觉全屏 + 真全屏；Windows 只在普通查看器内打开。
     hasAutoOpened = true
-    setAutoFullView(true)
+    setAutoFullView(getPlatform() === "Android")
     changeFile(files()[0].name)
   })
 
@@ -1001,11 +1024,15 @@ const Preview = () => {
                           images?: Obj[]
                           navigate?: (name: string) => void
                           fullView?: boolean
+                          nativeFullscreen?: boolean
                           onExit?: () => void
                         }>
                       }
                       images={files().filter((f) => f.type === ObjType.IMAGE)}
                       fullView={
+                        autoFullView() && currentPreview()?.key === "image"
+                      }
+                      nativeFullscreen={
                         autoFullView() && currentPreview()?.key === "image"
                       }
                       onExit={() => setAutoFullView(false)}
