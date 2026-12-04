@@ -556,9 +556,7 @@
     "video_thumbnail_pos": "Video thumbnail position",
     "video_thumbnail_pos-tips": "A number means the Nth second (e.g. 5); N% means a percentage of the duration (e.g. 20%). Webp is generated when missing; existing webp files are never overwritten",
     "disable_resumable_upload": "Disable resumable upload",
-    "disable_resumable_upload-tips": "Turn off pause/resume for uploads: no ciphertext is pre-written to the temp dir, and an interrupted upload has to restart from the beginning",
-    "name_map_scan": "Name map scan",
-    "name_map_scan-tips": "build a full plaintext/ciphertext name index in the background on startup (slow on large drives)"
+    "disable_resumable_upload-tips": "Turn off pause/resume for uploads: no ciphertext is pre-written to the temp dir, and an interrupted upload has to restart from the beginning"
   },
   "Degoo": {
     "access_token": "Access token",
