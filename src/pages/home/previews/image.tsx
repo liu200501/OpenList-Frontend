@@ -73,6 +73,8 @@ interface PreviewProps {
   navigate?: (name: string) => void
   /** Visual fullscreen (fixed / 100vw / 100vh) without requiring a user gesture. */
   fullView?: boolean
+  /** Real native fullscreen (requestFullscreen) requested on mount. */
+  nativeFullscreen?: boolean
   /** Called for Escape / the dedicated exit button when used as an auto viewer. */
   onExit?: () => void
 }
@@ -197,6 +199,9 @@ const Preview = (props: PreviewProps) => {
   const curIdx = () => images.findIndex((f) => f.name === objStore.obj.name)
   const isArchiveScene = () => !!(objStore.obj as ArchiveObj).archive
   const [firstImageLoaded, setFirstImageLoaded] = createSignal(false)
+  // archive 串行预热：一次只发一个 /ae，避免多张同时冷启动拖垮 139 下载。
+  let preloadChainGeneration = 0
+  let preloadChainActive = false
 
   // ── 预加载：把前后若干张图缓存到浏览器，并按 url 复用已缓存的 Image ──
   // 缓存上限按预加载窗口的倍数保留，来回翻页时不必重新下载。
@@ -209,12 +214,18 @@ const Preview = (props: PreviewProps) => {
     start: () => void
   }>()
 
-  const warm = (url: string, needed: Set<string>) => {
+  const warm = (url: string, needed: Set<string>, onDone?: () => void) => {
     needed.add(url)
     if (!preloadCache.has(url)) {
       const img = new Image()
+      if (onDone) {
+        img.onload = onDone
+        img.onerror = onDone
+      }
       img.src = url
       preloadCache.set(url, img)
+    } else {
+      onDone?.()
     }
   }
 
@@ -277,53 +288,45 @@ const Preview = (props: PreviewProps) => {
       return
     }
 
-    // archive 场景：±1 同步立即预热，保证下一张 / 上一张可用。
-    for (const offset of [1, -1].filter((o) => Math.abs(o) <= preloadCount)) {
+    // archive 场景：严格串行预热。
+    // 远端压缩包每张 /ae 首次请求要解密整个包建立明文块缓存，多张并发会互相
+    // 拖慢（实测 6 张并发各卡 60~100s，串行时后续只有 3~5ms）。
+    // 因此这里一次只 warm 一张，onload 后再 warm 下一张；切图时递增 generation
+    // 让旧队列自然终止。±1 优先，再按距离由近到远预热其余。
+    const generation = ++preloadChainGeneration
+    if (preloadChainActive) return
+    preloadChainActive = true
+
+    // 【验证】先顺序预热当前位置往后的前 N 张（真正的"前几张"），再预热往前 N 张。
+    // 避开旧的交错顺序在 i=0 时 -1 经取模跳到压缩包末尾、造成无关的首图跳转。
+    const offsets: number[] = []
+    for (let k = 1; k <= preloadCount; k++) offsets.push(k)
+    for (let k = 1; k <= preloadCount; k++) offsets.push(-k)
+    const queue: string[] = []
+    const seen = new Set<string>([objStore.raw_url])
+    for (const offset of offsets) {
       const idx = (i + offset + images.length) % images.length
       const obj = images[idx]
       if (!obj || isHeif(obj.name)) continue
-      warm(rawLink(obj), needed)
+      const url = rawLink(obj)
+      if (seen.has(url)) continue
+      seen.add(url)
+      queue.push(url)
     }
 
-    // ±2..preloadCount 分组放到空闲时预热，每批最多 2 张。
-    const idleOffsets: number[] = []
-    for (let k = 2; k <= preloadCount; k++) {
-      idleOffsets.push(k, -k)
-    }
-    for (let b = 0; b < idleOffsets.length; b += IDLE_BATCH_SIZE) {
-      const batch = idleOffsets.slice(b, b + IDLE_BATCH_SIZE)
-      const pending = batch
-        .map((offset) => {
-          const idx = (i + offset + images.length) % images.length
-          const obj = images[idx]
-          if (!obj || isHeif(obj.name)) return null
-          const url = rawLink(obj)
-          return { target: url, start: () => warm(url, needed) }
-        })
-        .filter((item): item is { target: string; start: () => void } => !!item)
-      if (pending.length === 0) continue
-
-      // 已存在相同目标的 idle 任务直接复用，不重复排队。
-      const fresh = pending.filter(
-        (item) =>
-          !Array.from(pendingPreloads).some((t) => t.target === item.target),
-      )
-      if (fresh.length === 0) continue
-
-      let cancel: (() => void) | undefined
-      const task = {
-        target: fresh[0].target,
-        cancel: () => cancel?.(),
-        start: () => {
-          pendingPreloads.delete(task)
-          for (const item of fresh) item.start()
-          trimCache(needed, preloadCount)
-        },
+    const runNext = () => {
+      if (generation !== preloadChainGeneration || queue.length === 0) {
+        preloadChainActive = false
+        trimCache(needed, preloadCount)
+        return
       }
-      pendingPreloads.add(task)
-      cancel = runWhenIdle(task.start)
+      const url = queue.shift()!
+      warm(url, needed, () => {
+        // 每张完成后再启动下一张，保持串行；用微任务避免同步递归。
+        queueMicrotask(runNext)
+      })
     }
-
+    runWhenIdle(runNext)
     trimCache(needed, preloadCount)
   }
 
@@ -506,6 +509,9 @@ const Preview = (props: PreviewProps) => {
 
   // ── fullscreen detection ──
   const updateFullscreen = () => {
+    // 只更新 UI 状态，不动全屏意图：
+    // 切图导致节点销毁时浏览器也会发 fullscreenchange，此刻若清掉意图，
+    // 新组件就无从恢复全屏。意图只在用户主动退出（toggle/Esc）时清除。
     setIsFullscreen(!!document.fullscreenElement)
   }
 
@@ -515,6 +521,11 @@ const Preview = (props: PreviewProps) => {
     document.addEventListener("fullscreenchange", updateFullscreen)
     updateFullscreen()
     preloadAround()
+    // 自动进入查看器且要求真全屏（Android）：挂载后请求原生全屏。
+    // 浏览器手势策略可能拒绝，失败时静默保留 fullView 视觉全屏。
+    if (props.nativeFullscreen && !document.fullscreenElement) {
+      rootRef?.requestFullscreen?.().catch(() => {})
+    }
   })
   onCleanup(() => {
     window.removeEventListener("keydown", onKey)

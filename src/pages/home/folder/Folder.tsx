@@ -144,7 +144,8 @@ const Folder = () => {
         <Match when={autoViewer()}>
           <Preview
             images={images() as Obj[]}
-            fullView
+            fullView={getPlatform() === "Android"}
+            nativeFullscreen={getPlatform() === "Android"}
             onExit={() => {
               setAutoViewer(false)
               autoViewerConsumed = true

@@ -8,7 +8,7 @@ import { checkboxOpen, getMainColor, local, selectIndex } from "~/store"
 import { FaRegularStar, FaSolidStar } from "solid-icons/fa"
 import { isObjFavorite, toggleObjFavorite } from "./collect"
 import { ObjType, StoreObj } from "~/types"
-import { bus, hoverColor } from "~/utils"
+import { hoverColor } from "~/utils"
 import { getIconByObj } from "~/utils/icon"
 import { CipherCopyButton } from "./CipherCopyButton"
 import { ItemCheckbox, useSelectWithMouse } from "./helper"
@@ -36,9 +36,14 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
   // 这样进入后 archive 预览能直接把纯图片包无缝打开成图片。
   const itemHref = () => {
     const href = pushHref(props.obj.name)
-    return props.obj.type === ObjType.ARCHIVE
-      ? `${href}${href.includes("?") ? "&" : "?"}preview=archive`
-      : href
+    if (props.obj.type === ObjType.ARCHIVE) {
+      return `${href}${href.includes("?") ? "&" : "?"}preview=archive`
+    }
+    // 网格模式下点击图片进入图像预览器（列表模式仍走 lightGallery）。
+    if (props.obj.type === ObjType.IMAGE) {
+      return `${href}${href.includes("?") ? "&" : "?"}preview=image`
+    }
+    return href
   }
   return (
     <Motion.div
@@ -104,9 +109,12 @@ export const GridItem = (props: { obj: StoreObj; index: number }) => {
             if (props.obj.type !== ObjType.IMAGE) return
             if (e.ctrlKey || e.metaKey || e.shiftKey) return
             if (!restoreSelectionCache()) return
-            bus.emit("gallery", props.obj.name)
-            e.preventDefault()
-            e.stopPropagation()
+            // 网格模式：图片走图像预览器（文件预览页），不是 lightGallery。
+            if (!openWithDoubleClick()) {
+              to(itemHref())
+              e.preventDefault()
+              e.stopPropagation()
+            }
           }}
           pos="relative"
         >
