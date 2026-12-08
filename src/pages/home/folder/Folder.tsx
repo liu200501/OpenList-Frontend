@@ -47,11 +47,8 @@ const isImageObj = (obj: { name: string; type: ObjType }) =>
 // 记录已自动进入过查看器的文件夹，用户退出后不重复拉回。
 const autoViewerSeen: Record<string, boolean> = {}
 
-/** Windows / Android: folders containing only images open the fullscreen image viewer directly. */
-const canAutoViewer = () => {
-  const platform = getPlatform()
-  return platform === "Windows" || platform === "Android"
-}
+/** Only crypt storages: folders containing only images open the viewer directly. */
+const canAutoViewer = () => objStore.provider === "Crypt"
 
 const Folder = () => {
   const { rawLink } = useLink()

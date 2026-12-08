@@ -665,6 +665,23 @@ const Preview = () => {
     () => files().length > 0 && files().every((f) => f.type === ObjType.IMAGE),
   )
 
+  // 根目录只有一个 output 文件夹时直接进去，像纯图片包那样无缝。
+  // 补丁只对 crypt 生效；进去后再由上面的纯图片包逻辑接力打开第一张图。
+  let autoOutputConsumed = false
+  createEffect(() => {
+    if (autoOutputConsumed) return
+    if (requiringPassword() || error() !== "") return
+    if (objStore.provider !== "Crypt") return
+    if (innerPaths().length > 0) return
+    const roots = objs()
+    if (roots.length !== 1) return
+    if (!roots[0].is_dir) return
+    if (roots[0].name.toLowerCase() !== "output") return
+
+    autoOutputConsumed = true
+    setInnerPaths([roots[0].name])
+  })
+
   const previews = createMemo(() => {
     const file = files().find((f) => f.name === selectedFile())
     if (!file) return []
@@ -765,13 +782,15 @@ const Preview = () => {
   // 纯图片包：文件列表一到就自动打开第一张图。
   // 不跳路由、不显示 loading，直接在当前预览组件里切换，做到"无缝进去"。
   // 只自动打开一次：用户从图片点面包屑回到列表后不再被强行拉回图片。
+  // 仅在 crypt 驱动下生效。
   let hasAutoOpened = false
   const [autoFullView, setAutoFullView] = createSignal(false)
   createEffect(() => {
     if (requiringPassword() || error() !== "") return
+    if (objStore.provider !== "Crypt") return
     if (hasAutoOpened || selectedFile() || !onlyImages()) return
-    // 纯图片包：Windows / Android 进入后都直接打开第一张图（无加载动画）。
-    // Android 额外进入视觉全屏 + 真全屏；Windows 只在普通查看器内打开。
+    // 纯图片包直接打开第一张图（无加载动画）。
+    // Android 额外进入视觉全屏 + 真全屏。
     hasAutoOpened = true
     setAutoFullView(getPlatform() === "Android")
     changeFile(files()[0].name)
